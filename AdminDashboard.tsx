@@ -1,33 +1,43 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Navigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { LogOut, User, Mail, Briefcase, Target, Linkedin, Award, Rocket, ExternalLink, Shield, Plus, Pencil, Trash2, X, RefreshCw, MessageSquare, Globe, FlaskConical, Cpu } from 'lucide-react';
+import { LogOut, User, Mail, Briefcase, Target, Linkedin, Award, Rocket, ExternalLink, Shield, Plus, Pencil, Trash2, X, RefreshCw, MessageSquare, Globe, FlaskConical, Cpu, Check, Lock } from 'lucide-react';
 import { API_BASE_URL } from "@/lib/apiConfig";
 import { teamMembers } from "@/data/teamData";
+import { useToast } from "@/components/ui/toast";
 
 interface ContactMessage { id: number; created_at: string; name: string; email: string; message: string; }
-interface AdminUser { name: string; email: string; role: string; image?: string; }
+interface AdminUser { id: number; name: string; email: string; role: string; image?: string; can_manage_blogs: boolean; can_manage_experiments: boolean; }
 interface Blog { id: number; title: string; description: string; content: string; image: string; category: string; author: string; published_at: string; }
 interface PendingRegistration { id: number; name: string; email: string; requested_at: string; }
 
-const WEBSITE_MANAGER = 'sivagurunathan.v2v@gmail.com';
-const PROJECT_HEAD = 'sivaramireddy.v2v@gmail.com';
+const WEBSITE_MANAGER_EMAIL = 'sivagurunathan.v2v@gmail.com';
+const PROJECT_HEAD_EMAIL = 'sivaramireddy.v2v@gmail.com';
+const PROJECT_HEAD_ROLE = 'project_head';
+const WEBSITE_MANAGER_ROLE = 'website_manager';
 
 interface Project { id: number; name: string; technicalName: string; description: string; image: string; status: string; completion: number; }
 
 const emptyBlog = { title: '', description: '', content: '', image: '', category: 'V2V Insights', author: 'V2V Tech' };
 const emptyProject = { name: '', technicalName: '', description: '', image: '', status: 'In Progress', completion: 0 };
 
-const AdminDashboard = () => {
+const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blogs' | 'experiments' }) => {
     const [messages, setMessages] = useState<ContactMessage[]>([]);
     const [blogs, setBlogs] = useState<Blog[]>([]);
     const [pendingUsers, setPendingUsers] = useState<PendingRegistration[]>([]);
+    const [adminUsers, setAdminUsers] = useState<AdminUser[]>([]);
     const [loading, setLoading] = useState(true);
     const [user, setUser] = useState<AdminUser | null>(null);
     const [refreshing, setRefreshing] = useState(false);
+    const [permissionSavingId, setPermissionSavingId] = useState<number | null>(null);
+    const [adminEdits, setAdminEdits] = useState<Record<number, { can_manage_blogs: boolean; can_manage_experiments: boolean; dirty: boolean; }>>({});
+    const [adminMsgs, setAdminMsgs] = useState<Record<number, string>>({});
+    const toast = useToast();
+    const [showAddAdmin, setShowAddAdmin] = useState(false);
+    const [newAdminForm, setNewAdminForm] = useState({ name: '', email: '', role: 'CO_FOUNDER', can_manage_blogs: false, can_manage_experiments: false });
     const [showBlogForm, setShowBlogForm] = useState(false);
     const [editingBlog, setEditingBlog] = useState<Blog | null>(null);
     const [blogForm, setBlogForm] = useState(emptyBlog);
@@ -49,35 +59,73 @@ const AdminDashboard = () => {
         if (storedUser) {
             const parsedUser = JSON.parse(storedUser);
             setUser(parsedUser);
-            if (parsedUser.role === 'main_admin') fetchPendingUsers();
+            if ((parsedUser.role || '').toUpperCase() === 'MAIN_ADMIN') {
+                fetchPendingUsers(parsedUser);
+                fetchAdminUsers(parsedUser);
+            }
         }
         fetchMessages();
         fetchBlogs();
         fetchProjects();
     }, []);
 
-    const fetchPendingUsers = async () => {
-        if (!user) return;
+    const fetchPendingUsers = async (currentUser?: AdminUser) => {
+        const authUser = currentUser || user;
+        if (!authUser) return;
         try {
             const r = await fetch(`${API_BASE_URL}/api/pending-registrations`, {
-                headers: { 'Authorization': user.role }
+                headers: {
+                    'Authorization': authUser.role,
+                    'X-User-Email': authUser.email
+                }
             });
             const d = await r.json();
             if (d.data) setPendingUsers(d.data);
         } catch (e) { console.error(e); }
     };
 
+    const fetchAdminUsers = async (currentUser?: AdminUser) => {
+        const authUser = currentUser || user;
+        if (!authUser) return;
+        try {
+            const r = await fetch(`${API_BASE_URL}/api/admin-users`, {
+                headers: {
+                    'Authorization': authUser.role,
+                    'X-User-Email': authUser.email
+                }
+            });
+            const d = await r.json();
+            if (d.data) setAdminUsers(d.data);
+        } catch (e) { console.error(e); }
+    };
+
+    useEffect(() => {
+        // Reset local edits when adminUsers changes (fresh fetch)
+        const map: Record<number, { can_manage_blogs: boolean; can_manage_experiments: boolean; dirty: boolean; }> = {};
+        adminUsers.forEach(a => {
+            map[a.id] = { can_manage_blogs: a.can_manage_blogs, can_manage_experiments: a.can_manage_experiments, dirty: false };
+        });
+        setAdminEdits(map);
+    }, [adminUsers]);
+
     const approveUser = async (id: number, role: string = 'member') => {
         if (!user) return;
         try {
             const r = await fetch(`${API_BASE_URL}/api/approve-registration`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Authorization': user.role },
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': user.role,
+                    'X-User-Email': user.email
+                },
                 body: JSON.stringify({ id, role })
             });
             const d = await r.json();
-            if (d.message === 'success') fetchPendingUsers();
-            else alert('Error: ' + d.error);
+            if (d.message === 'success') {
+                fetchPendingUsers();
+                fetchAdminUsers();
+                toast.showToast('✅ Approved user', 'success');
+            } else toast.showToast('Error: ' + d.error, 'error');
         } catch (e) { console.error(e); }
     };
 
@@ -87,13 +135,93 @@ const AdminDashboard = () => {
         try {
             const r = await fetch(`${API_BASE_URL}/api/reject-registration`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Authorization': user.role },
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': user.role,
+                    'X-User-Email': user.email
+                },
                 body: JSON.stringify({ id })
             });
             const d = await r.json();
             if (d.message === 'success') fetchPendingUsers();
-            else alert('Error: ' + d.error);
+            else toast.showToast('Error: ' + d.error, 'error');
         } catch (e) { console.error(e); }
+    };
+
+    const updateAdminRole = async (id: number, role: string) => {
+        if (!user) return;
+        try {
+            const r = await fetch(`${API_BASE_URL}/api/admin-users/${id}/role`, {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': user.role,
+                    'X-User-Email': user.email
+                },
+                body: JSON.stringify({ role })
+            });
+            const d = await r.json();
+            if (d.message === 'success') {
+                fetchAdminUsers();
+                toast.showToast('✅ Role updated', 'success');
+            } else {
+                toast.showToast('Error updating role: ' + d.error, 'error');
+            }
+        } catch (e) { console.error(e); }
+    };
+
+    const updateAdminPermissions = async (id: number, canManageBlogs: boolean, canManageExperiments: boolean) => {
+        if (!user) return false;
+        setPermissionSavingId(id);
+        try {
+            const r = await fetch(`${API_BASE_URL}/api/admin-users/${id}/permissions`, {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': user.role,
+                    'X-User-Email': user.email
+                },
+                body: JSON.stringify({ can_manage_blogs: canManageBlogs, can_manage_experiments: canManageExperiments })
+            });
+            const d = await r.json();
+            if (d.message === 'success') {
+                await fetchAdminUsers();
+                return true;
+            } else {
+                toast.showToast('Error updating permissions: ' + d.error, 'error');
+                return false;
+            }
+        } catch (e) {
+            console.error(e);
+            return false;
+        } finally {
+            setPermissionSavingId(null);
+        }
+    };
+
+    const handlePermissionChange = (admin: AdminUser, permission: 'can_manage_blogs' | 'can_manage_experiments', value: boolean) => {
+        setAdminEdits(prev => ({
+            ...prev,
+            [admin.id]: {
+                can_manage_blogs: permission === 'can_manage_blogs' ? value : (prev[admin.id]?.can_manage_blogs ?? admin.can_manage_blogs),
+                can_manage_experiments: permission === 'can_manage_experiments' ? value : (prev[admin.id]?.can_manage_experiments ?? admin.can_manage_experiments),
+                dirty: true
+            }
+        }));
+    };
+
+    const saveAdminPermissions = async (admin: AdminUser) => {
+        const edits = adminEdits[admin.id];
+        if (!edits) return;
+        setPermissionSavingId(admin.id);
+        const ok = await updateAdminPermissions(admin.id, edits.can_manage_blogs, edits.can_manage_experiments);
+        if (ok) {
+            // clear dirty flag for this admin
+            setAdminEdits(prev => ({ ...prev, [admin.id]: { ...prev[admin.id], dirty: false } }));
+            setAdminMsgs(prev => ({ ...prev, [admin.id]: '✅ Permissions updated' }));
+            setTimeout(() => setAdminMsgs(prev => { const c = { ...prev }; delete c[admin.id]; return c; }), 2200);
+        }
+        // updateAdminPermissions clears savingId in finally
     };
 
     const fetchMessages = async () => {
@@ -109,7 +237,14 @@ const AdminDashboard = () => {
 
     const fetchBlogs = async () => {
         try {
-            const r = await fetch(`${API_BASE_URL}/api/blogs`);
+            const storedUser = user || JSON.parse(localStorage.getItem('admin_user') || 'null');
+            const headers: Record<string, string> = {};
+            if (storedUser) {
+                headers['Authorization'] = storedUser.role;
+                headers['X-User-Email'] = storedUser.email;
+            }
+
+            const r = await fetch(`${API_BASE_URL}/api/blogs`, { headers });
             const d = await r.json();
             if (d.data) setBlogs(d.data);
         } catch (e) { console.error(e); }
@@ -120,30 +255,59 @@ const AdminDashboard = () => {
 
     const saveBlog = async () => {
         if (!blogForm.title || !blogForm.description) { setBlogMsg('Title and description are required.'); return; }
+        const storedUser = user || JSON.parse(localStorage.getItem('admin_user') || 'null');
+        if (!storedUser) { setBlogMsg('❌ User not authenticated.'); return; }
         setBlogSaving(true);
         try {
             const url = editingBlog ? `${API_BASE_URL}/api/blogs/${editingBlog.id}` : `${API_BASE_URL}/api/blogs`;
             const method = editingBlog ? 'PUT' : 'POST';
-            const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(blogForm) });
+            const r = await fetch(url, {
+                method,
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': storedUser.role,
+                    'X-User-Email': storedUser.email
+                },
+                body: JSON.stringify(blogForm)
+            });
             const d = await r.json();
-            if (d.message === 'success') { setBlogMsg(editingBlog ? '✅ Blog updated!' : '✅ Blog published!'); fetchBlogs(); setTimeout(() => setShowBlogForm(false), 1200); }
-            else setBlogMsg('❌ Error: ' + d.error);
+            if (d.message === 'success') { setBlogMsg(editingBlog ? '✅ Blog updated!' : '✅ Blog published!'); fetchBlogs(); setTimeout(() => setShowBlogForm(false), 1200); toast.showToast('✅ Blog saved', 'success'); }
+            else { setBlogMsg('❌ Error: ' + d.error); toast.showToast('❌ Error: ' + d.error, 'error'); }
         } catch (e) { setBlogMsg('❌ Server error'); }
         setBlogSaving(false);
     };
 
     const deleteBlog = async (id: number) => {
+        const storedUser = user || JSON.parse(localStorage.getItem('admin_user') || 'null');
+        if (!storedUser) return;
         if (!confirm('Delete this blog post?')) return;
         try {
-            await fetch(`${API_BASE_URL}/api/blogs/${id}`, { method: 'DELETE' });
+            await fetch(`${API_BASE_URL}/api/blogs/${id}`, {
+                method: 'DELETE',
+                headers: {
+                    'Authorization': storedUser.role,
+                    'X-User-Email': storedUser.email
+                }
+            });
             fetchBlogs();
         } catch (e) { console.error(e); }
     };
 
     const fetchProjects = async () => {
         try {
-            const r = await fetch(`${API_BASE_URL}/api/projects`);
+            const storedUser = user || JSON.parse(localStorage.getItem('admin_user') || 'null');
+            const headers: Record<string, string> = {};
+            if (storedUser) {
+                headers['Authorization'] = storedUser.role;
+                headers['X-User-Email'] = storedUser.email;
+            }
+
+            const r = await fetch(`${API_BASE_URL}/api/projects`, { headers });
             const d = await r.json();
+            if (d.message === 'unauthorized') {
+                console.warn('Unauthorized project list access');
+                return;
+            }
             if (d.data) setProjects(d.data);
         } catch (e) { console.error(e); }
     };
@@ -153,27 +317,49 @@ const AdminDashboard = () => {
 
     const saveProject = async () => {
         if (!projectForm.name || !projectForm.description) { setProjectMsg('Name and description are required.'); return; }
+        if (!user) { setProjectMsg('❌ User not authenticated.'); return; }
         setProjectSaving(true);
         try {
-            const url = editingProject ? `${API_BASE_URL}/api/projects/${editingProject.id}` : `${API_BASE_URL}/api/projects`;
-            const method = editingProject ? 'PUT' : 'POST';
-            const body = JSON.stringify({ ...projectForm, email: user?.email, id: editingProject?.id });
-            const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body });
-
+            const url = `${API_BASE_URL}/api/projects`;
+            const body = JSON.stringify({ ...projectForm, email: user.email, id: editingProject?.id ?? null });
+            const r = await fetch(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': user.role,
+                    'X-User-Email': user.email
+                },
+                body
+            });
 
             const d = await r.json();
-            if (d.message === 'success') { setProjectMsg(editingProject ? '✅ Project updated!' : '✅ Project created!'); fetchProjects(); setTimeout(() => setShowProjectForm(false), 1200); }
-            else setProjectMsg('❌ Error: ' + d.error);
-        } catch (e) { setProjectMsg('❌ Server error'); }
+            if (d.message === 'success') {
+                setProjectMsg(editingProject ? '✅ Project updated!' : '✅ Project created!');
+                fetchProjects();
+                setTimeout(() => setShowProjectForm(false), 1200);
+            } else setProjectMsg('❌ Error: ' + d.error);
+        } catch (e) {
+            console.error('Save project failed:', e);
+            setProjectMsg('❌ Server error');
+        }
         setProjectSaving(false);
     };
 
     const deleteProject = async (id: number) => {
+        if (!user) return;
         if (!confirm('Delete this project?')) return;
         try {
-            await fetch(`${API_BASE_URL}/api/projects/${id}`, { method: 'DELETE' });
+            await fetch(`${API_BASE_URL}/api/projects/${id}`, {
+                method: 'DELETE',
+                headers: {
+                    'Authorization': user.role,
+                    'X-User-Email': user.email
+                }
+            });
             fetchProjects();
-        } catch (e) { console.error(e); }
+        } catch (e) {
+            console.error('Delete project failed:', e);
+        }
     };
 
     const updateProfile = async () => {
@@ -197,29 +383,26 @@ const AdminDashboard = () => {
                 setUser(newUser);
                 localStorage.setItem('admin_user', JSON.stringify(newUser));
                 setShowProfileEdit(false);
-                alert('✅ Profile updated!');
-            } else alert('❌ Error: ' + d.error);
+                toast.showToast('✅ Profile updated!', 'success');
+            } else toast.showToast('❌ Error: ' + d.error, 'error');
         } catch (e: any) { 
             console.error('Profile update failed:', e);
-            alert(`❌ Error: ${e.message || 'Unknown error'}`); 
+            toast.showToast(`❌ Error: ${e.message || 'Unknown error'}`, 'error'); 
         }
         setProfileSaving(false);
     };
 
     const handleLogout = () => { localStorage.removeItem('admin_session'); localStorage.removeItem('admin_user'); navigate('/admin-login'); };
 
-    const currentMember = user ? teamMembers.find(m => m.email === user.email) : null;
-    const isMainAdmin = user?.role === 'main_admin';
-    const isWebsiteManager = user?.role === 'website_manager' || user?.email === WEBSITE_MANAGER;
-    const isProjectHead = user?.email === PROJECT_HEAD;
-    // blogs only for Main Admin + default Website Manager
-    const canManageBlogs = isMainAdmin || isWebsiteManager;
-    const canManageProjects = isMainAdmin || isProjectHead;
-
-
-
+    const isMainAdmin = (user?.role || '').toUpperCase() === 'MAIN_ADMIN';
+    const canManageBlogs = (isMainAdmin || user?.can_manage_blogs === true || user?.blog_manager === true) && (focusSection === 'all' || focusSection === 'blogs');
+    const canManageProjects = (isMainAdmin || user?.can_manage_experiments === true || user?.experiment_manager === true) && (focusSection === 'all' || focusSection === 'experiments');
+    const isWebsiteManager = canManageBlogs;
+    const isProjectHead = canManageProjects;
+    const currentMember = teamMembers.find(m => m.email === user?.email);
 
     if (loading) return <div className="flex justify-center items-center h-screen"><div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div></div>;
+    if (!user) return <Navigate to="/admin-login" replace />;
 
     return (
         <div className="min-h-screen bg-background p-4 md:p-8">
@@ -324,6 +507,173 @@ const AdminDashboard = () => {
                     <Button variant="outline" onClick={handleLogout}><LogOut className="mr-2 h-4 w-4" />Logout</Button>
                 </div>
 
+                {isMainAdmin && (
+                    <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.05 }}>
+                        <Card className="border border-teal-500/20 bg-[#0a0f1a]/90 shadow-lg">
+                            <CardHeader className="pb-4">
+                                <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+                                    <div>
+                                        <CardTitle className="flex items-center gap-2 text-teal-400 text-lg font-semibold">
+                                            <Lock className="w-5 h-5" /> Co-Founder Permissions
+                                        </CardTitle>
+                                        <CardDescription className="text-slate-400 mt-1.5">
+                                            Grant or revoke Blog Manager and Experiment Manager access for co-founders.
+                                        </CardDescription>
+                                    </div>
+                                    <div className="flex items-center gap-3 shrink-0">
+                                        <Button
+                                            onClick={() => setShowAddAdmin(true)}
+                                            variant="outline"
+                                            size="sm"
+                                            className="border-teal-500/30 text-teal-400 hover:bg-teal-500/10 hover:text-teal-300"
+                                        >
+                                            <Plus className="w-4 h-4 mr-1.5" /> Add Co-Founder
+                                        </Button>
+                                        <button
+                                            type="button"
+                                            onClick={() => fetchAdminUsers()}
+                                            className="flex items-center gap-1.5 text-teal-400 hover:text-teal-300 text-sm font-medium transition-colors"
+                                        >
+                                            <RefreshCw className="w-4 h-4" /> Refresh
+                                        </button>
+                                    </div>
+                                </div>
+                            </CardHeader>
+                            <CardContent>
+                                {adminUsers.filter(a => (a.role || '').toUpperCase() !== 'MAIN_ADMIN').length === 0 ? (
+                                    <div className="text-center py-8 text-slate-500 italic text-sm">
+                                        No co-founders available.
+                                    </div>
+                                ) : (
+                                    <div className="space-y-3">
+                                        {adminUsers
+                                            .filter(a => (a.role || '').toUpperCase() !== 'MAIN_ADMIN')
+                                            .map(admin => {
+                                            const blogVal = adminEdits[admin.id]?.can_manage_blogs ?? (admin.can_manage_blogs || admin.blog_manager || false);
+                                            const expVal = adminEdits[admin.id]?.can_manage_experiments ?? (admin.can_manage_experiments || admin.experiment_manager || false);
+                                            const isDirty = adminEdits[admin.id]?.dirty;
+                                            const roleLabel = (admin.role || 'member').toLowerCase().replace('co_founder', 'member').replace(/_/g, ' ');
+                                            const isSaving = permissionSavingId === admin.id;
+
+                                            return (
+                                                <div
+                                                    key={admin.id}
+                                                    className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-4 rounded-xl bg-[#111827]/90 border border-slate-700/50"
+                                                >
+                                                    <div className="min-w-0 lg:w-72 shrink-0">
+                                                        <p className="font-semibold text-white truncate">{admin.name || admin.email.split('@')[0]}</p>
+                                                        <p className="text-sm text-slate-400 truncate mt-0.5">{admin.email} • {roleLabel}</p>
+                                                    </div>
+
+                                                    <div className="flex flex-wrap items-center gap-x-8 gap-y-3 lg:flex-1 lg:justify-center">
+                                                        <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={blogVal}
+                                                                onChange={e => handlePermissionChange(admin, 'can_manage_blogs', e.target.checked)}
+                                                                disabled={isSaving}
+                                                                className="w-4 h-4 rounded border-slate-500 bg-slate-900 text-teal-500 focus:ring-teal-500/40 focus:ring-offset-0 cursor-pointer accent-teal-500"
+                                                                aria-label={`Blog Manager permission for ${admin.email}`}
+                                                            />
+                                                            <span className="text-sm text-white">Blog Manager</span>
+                                                        </label>
+                                                        <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={expVal}
+                                                                onChange={e => handlePermissionChange(admin, 'can_manage_experiments', e.target.checked)}
+                                                                disabled={isSaving}
+                                                                className="w-4 h-4 rounded border-slate-500 bg-slate-900 text-teal-500 focus:ring-teal-500/40 focus:ring-offset-0 cursor-pointer accent-teal-500"
+                                                                aria-label={`Experiment Manager permission for ${admin.email}`}
+                                                            />
+                                                            <span className="text-sm text-white">Experiment Manager</span>
+                                                        </label>
+                                                    </div>
+
+                                                    <div className="flex items-center gap-3 lg:justify-end shrink-0">
+                                                        {adminMsgs[admin.id] && (
+                                                            <span className="text-xs text-teal-400 font-medium">{adminMsgs[admin.id]}</span>
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => saveAdminPermissions(admin)}
+                                                            disabled={isSaving || !isDirty}
+                                                            className={`flex items-center gap-1.5 px-5 py-2 rounded-lg text-sm font-semibold text-white transition-all ${
+                                                                isSaving || !isDirty
+                                                                    ? 'bg-teal-700/50 cursor-not-allowed opacity-70'
+                                                                    : 'bg-teal-600 hover:bg-teal-500 shadow-md shadow-teal-900/30'
+                                                            }`}
+                                                        >
+                                                            <Check className="w-4 h-4" />
+                                                            {isSaving ? 'Saving...' : 'Save'}
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                                    {/* Add Co-Founder Modal */}
+                                    {showAddAdmin && (
+                                        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
+                                            <div className="bg-slate-900 border border-white/10 p-6 rounded-2xl w-full max-w-md">
+                                                <div className="flex items-center justify-between mb-4">
+                                                    <h3 className="text-lg font-bold">Add Co-Founder</h3>
+                                                    <button onClick={() => setShowAddAdmin(false)} className="text-muted-foreground">Close</button>
+                                                </div>
+                                                <div className="space-y-3">
+                                                    <div>
+                                                        <label className="text-xs text-muted-foreground">Full Name</label>
+                                                        <input value={newAdminForm.name} onChange={e => setNewAdminForm(f => ({ ...f, name: e.target.value }))} className="w-full bg-background border border-border rounded-lg px-3 py-2" />
+                                                    </div>
+                                                    <div>
+                                                        <label className="text-xs text-muted-foreground">Email</label>
+                                                        <input value={newAdminForm.email} onChange={e => setNewAdminForm(f => ({ ...f, email: e.target.value }))} className="w-full bg-background border border-border rounded-lg px-3 py-2" />
+                                                    </div>
+                                                    <div>
+                                                        <label className="text-xs text-muted-foreground">Role</label>
+                                                        <select value={newAdminForm.role} onChange={e => setNewAdminForm(f => ({ ...f, role: e.target.value }))} className="w-full bg-background border border-border rounded-lg px-3 py-2">
+                                                            <option value="member">Member</option>
+                                                            <option value="project_head">Experiment Manager</option>
+                                                            <option value="website_manager">Blog Manager</option>
+                                                            <option value="main_admin">Main Admin</option>
+                                                        </select>
+                                                    </div>
+                                                    <div className="flex items-center gap-4">
+                                                        <label className="flex items-center gap-2"><input type="checkbox" checked={newAdminForm.can_manage_blogs} onChange={e => setNewAdminForm(f => ({ ...f, can_manage_blogs: e.target.checked }))} /> Blogs</label>
+                                                        <label className="flex items-center gap-2"><input type="checkbox" checked={newAdminForm.can_manage_experiments} onChange={e => setNewAdminForm(f => ({ ...f, can_manage_experiments: e.target.checked }))} /> Experiments</label>
+                                                    </div>
+                                                    <div className="flex justify-end gap-2">
+                                                        <Button variant="outline" onClick={() => setShowAddAdmin(false)}>Cancel</Button>
+                                                        <Button onClick={async () => {
+                                                            if (!user) return;
+                                                            try {
+                                                                const r = await fetch(`${API_BASE_URL}/api/admin-users`, {
+                                                                    method: 'POST',
+                                                                    headers: { 'Content-Type': 'application/json', 'Authorization': user.role, 'X-User-Email': user.email },
+                                                                    body: JSON.stringify(newAdminForm)
+                                                                });
+                                                                const d = await r.json();
+                                                                if (d.message === 'success') {
+                                                                    toast.showToast('✅ Co-founder added', 'success');
+                                                                    setShowAddAdmin(false);
+                                                                    setNewAdminForm({ name: '', email: '', role: 'member', can_manage_blogs: false, can_manage_experiments: false });
+                                                                    fetchAdminUsers();
+                                                                } else {
+                                                                    toast.showToast('Error: ' + d.error, 'error');
+                                                                }
+                                                            } catch (e) { console.error(e); toast.showToast('Server error', 'error'); }
+                                                        }} className="bg-primary text-white">Add</Button>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    )}
+                            </CardContent>
+                        </Card>
+                    </motion.div>
+                )}
+
                 {/* Pending Registrations (Main Admin Only) */}
                 {isMainAdmin && (
                     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
@@ -336,9 +686,9 @@ const AdminDashboard = () => {
                                             Pending Access Requests
                                             <span className="text-xs bg-orange-500/20 text-orange-300 px-2 py-0.5 rounded-full border border-orange-500/30 font-normal">{pendingUsers.length}</span>
                                         </CardTitle>
-                                        <CardDescription>Review and approve new admin accounts</CardDescription>
+                                        <CardDescription>Review and approve new admin accounts. Assign Member, Experiment Manager, Website Manager, or Main Admin access.</CardDescription>
                                     </div>
-                                    <Button variant="ghost" size="sm" onClick={fetchPendingUsers} className="text-orange-400 hover:text-orange-300 hover:bg-orange-500/10">
+                                    <Button variant="ghost" size="sm" onClick={() => fetchPendingUsers()} className="text-orange-400 hover:text-orange-300 hover:bg-orange-500/10">
                                         <RefreshCw className="w-4 h-4 mr-2" />Refresh
                                     </Button>
                                 </div>
@@ -367,7 +717,8 @@ const AdminDashboard = () => {
                                                             defaultValue="member"
                                                         >
                                                             <option value="member">Member</option>
-                                                            <option value="website_manager">Website Manager</option>
+                                                            <option value="project_head">Experiment Manager</option>
+                                                            <option value="website_manager">Blog Manager</option>
                                                             <option value="main_admin">Main Admin</option>
                                                         </select>
                                                         <Button size="sm" onClick={() => {
