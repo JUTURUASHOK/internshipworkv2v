@@ -4,22 +4,40 @@ import { motion } from 'framer-motion';
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { LogOut, User, Mail, Briefcase, Target, Linkedin, Award, Rocket, ExternalLink, Shield, Plus, Pencil, Trash2, X, RefreshCw, MessageSquare, Globe, FlaskConical, Cpu, Check, Lock } from 'lucide-react';
+import { LogOut, User, Mail, Briefcase, Target, Linkedin, Award, Rocket, ExternalLink, Shield, Plus, Pencil, Trash2, X, RefreshCw, MessageSquare, Globe, FlaskConical, Cpu, Layers, Check, Lock } from 'lucide-react';
 import { API_BASE_URL } from "@/lib/apiConfig";
 import { teamMembers } from "@/data/teamData";
 import { useToast } from "@/components/ui/toast";
+import AdminManagerNav from "./AdminManagerNav";
+import { ManagerDefinition } from "./managerTypes";
+import CustomManagerSection from "./CustomManagerSection";
+import ManagerAccessRequestCard from "./ManagerAccessRequestCard";
 
 interface ContactMessage { id: number; created_at: string; name: string; email: string; message: string; }
-interface AdminUser { id: number; name: string; email: string; role: string; image?: string; can_manage_blogs: boolean; can_manage_experiments: boolean; }
+interface AdminUser { id: number; name: string; email: string; role: string; image?: string; can_manage_blogs: boolean; can_manage_experiments: boolean; blog_granted_by?: string; experiment_granted_by?: string; blog_manager?: boolean; experiment_manager?: boolean; }
 interface Blog { id: number; title: string; description: string; content: string; image: string; category: string; author: string; published_at: string; }
 interface PendingRegistration { id: number; name: string; email: string; requested_at: string; }
+interface ManagerAccessRequest {
+    id: number;
+    admin_user_id: number;
+    requester_name: string;
+    requester_email: string;
+    request_type: 'blog' | 'experiment' | 'custom';
+    manager_id?: number | null;
+    manager_name?: string;
+    message?: string;
+    status: string;
+    requested_at: string;
+}
 
 const WEBSITE_MANAGER_EMAIL = 'sivagurunathan.v2v@gmail.com';
 const PROJECT_HEAD_EMAIL = 'sivaramireddy.v2v@gmail.com';
 const PROJECT_HEAD_ROLE = 'project_head';
 const WEBSITE_MANAGER_ROLE = 'website_manager';
 
-interface Project { id: number; name: string; technicalName: string; description: string; image: string; status: string; completion: number; }
+interface Project { id: number; name: string; technicalName: string; description: string; image: string; status: string; completion: number; created_by?: string; created_by_email?: string; }
+
+const isTruthy = (v: unknown) => v === true || v === 1 || v === '1';
 
 const emptyBlog = { title: '', description: '', content: '', image: '', category: 'V2V Insights', author: 'V2V Tech' };
 const emptyProject = { name: '', technicalName: '', description: '', image: '', status: 'In Progress', completion: 0 };
@@ -28,12 +46,16 @@ const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blog
     const [messages, setMessages] = useState<ContactMessage[]>([]);
     const [blogs, setBlogs] = useState<Blog[]>([]);
     const [pendingUsers, setPendingUsers] = useState<PendingRegistration[]>([]);
+    const [managerAccessRequests, setManagerAccessRequests] = useState<ManagerAccessRequest[]>([]);
     const [adminUsers, setAdminUsers] = useState<AdminUser[]>([]);
     const [loading, setLoading] = useState(true);
     const [user, setUser] = useState<AdminUser | null>(null);
     const [refreshing, setRefreshing] = useState(false);
     const [permissionSavingId, setPermissionSavingId] = useState<number | null>(null);
     const [adminEdits, setAdminEdits] = useState<Record<number, { can_manage_blogs: boolean; can_manage_experiments: boolean; dirty: boolean; }>>({});
+    const [managerPermEdits, setManagerPermEdits] = useState<Record<number, Record<number, boolean>>>({});
+    const [managerPermGrantedBy, setManagerPermGrantedBy] = useState<Record<number, Record<number, string>>>({});
+    const [managerPermDirty, setManagerPermDirty] = useState<Record<number, boolean>>({});
     const [adminMsgs, setAdminMsgs] = useState<Record<number, string>>({});
     const toast = useToast();
     const [showAddAdmin, setShowAddAdmin] = useState(false);
@@ -47,6 +69,7 @@ const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blog
     const [profileForm, setProfileForm] = useState({ name: '', image: '' });
     const [profileSaving, setProfileSaving] = useState(false);
     const [projects, setProjects] = useState<Project[]>([]);
+    const [managers, setManagers] = useState<ManagerDefinition[]>([]);
     const [showProjectForm, setShowProjectForm] = useState(false);
     const [editingProject, setEditingProject] = useState<Project | null>(null);
     const [projectForm, setProjectForm] = useState(emptyProject);
@@ -55,18 +78,49 @@ const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blog
     const navigate = useNavigate();
 
     useEffect(() => {
-        const storedUser = localStorage.getItem('admin_user');
-        if (storedUser) {
-            const parsedUser = JSON.parse(storedUser);
-            setUser(parsedUser);
-            if ((parsedUser.role || '').toUpperCase() === 'MAIN_ADMIN') {
-                fetchPendingUsers(parsedUser);
-                fetchAdminUsers(parsedUser);
+        const initDashboard = async () => {
+            const storedUser = localStorage.getItem('admin_user');
+            if (!storedUser) {
+                setLoading(false);
+                return;
             }
-        }
-        fetchMessages();
-        fetchBlogs();
-        fetchProjects();
+
+            let activeUser: AdminUser = JSON.parse(storedUser);
+            try {
+                const r = await fetch(`${API_BASE_URL}/api/me`, {
+                    headers: {
+                        'Authorization': activeUser.role,
+                        'X-User-Email': activeUser.email
+                    }
+                });
+                const d = await r.json();
+                if (d.data) {
+                    activeUser = d.data;
+                    setUser(d.data);
+                    localStorage.setItem('admin_user', JSON.stringify(d.data));
+                } else {
+                    setUser(activeUser);
+                }
+            } catch (e) {
+                console.error(e);
+                setUser(activeUser);
+            }
+
+            if ((activeUser.role || '').toUpperCase() === 'MAIN_ADMIN') {
+                fetchPendingUsers(activeUser);
+                fetchAdminUsers(activeUser);
+                fetchManagerAccessRequests(activeUser);
+            }
+            fetchMessages();
+            fetchBlogs(activeUser);
+            fetchProjects(activeUser);
+            fetchManagers(activeUser);
+            if ((activeUser.role || '').toUpperCase() === 'MAIN_ADMIN') {
+                fetchManagerPermissions(activeUser);
+            }
+        };
+
+        initDashboard();
     }, []);
 
     const fetchPendingUsers = async (currentUser?: AdminUser) => {
@@ -81,6 +135,70 @@ const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blog
             });
             const d = await r.json();
             if (d.data) setPendingUsers(d.data);
+        } catch (e) { console.error(e); }
+    };
+
+    const fetchManagerAccessRequests = async (currentUser?: AdminUser) => {
+        const authUser = currentUser || user;
+        if (!authUser) return;
+        try {
+            const r = await fetch(`${API_BASE_URL}/api/manager-access-requests/pending`, {
+                headers: {
+                    'Authorization': authUser.role,
+                    'X-User-Email': authUser.email
+                }
+            });
+            const d = await r.json();
+            if (d.data) setManagerAccessRequests(d.data);
+        } catch (e) { console.error(e); }
+    };
+
+    const accessRequestLabel = (req: ManagerAccessRequest) => {
+        if (req.request_type === 'blog') return 'Blog Manager';
+        if (req.request_type === 'experiment') return 'Experiment Manager';
+        return req.manager_name || 'Custom Manager';
+    };
+
+    const approveManagerAccess = async (id: number) => {
+        if (!user) return;
+        try {
+            const r = await fetch(`${API_BASE_URL}/api/manager-access-requests/${id}/approve`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': user.role,
+                    'X-User-Email': user.email
+                }
+            });
+            const d = await r.json();
+            if (d.message === 'success') {
+                fetchManagerAccessRequests();
+                fetchAdminUsers();
+                fetchManagerPermissions(user);
+                toast.showToast('✅ Access request approved', 'success');
+            } else toast.showToast('Error: ' + d.error, 'error');
+        } catch (e) { console.error(e); }
+    };
+
+    const rejectManagerAccess = async (id: number) => {
+        if (!user) return;
+        const reason = prompt('Optional reason for rejection:');
+        if (reason === null) return;
+        try {
+            const r = await fetch(`${API_BASE_URL}/api/manager-access-requests/${id}/reject`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': user.role,
+                    'X-User-Email': user.email
+                },
+                body: JSON.stringify({ reason })
+            });
+            const d = await r.json();
+            if (d.message === 'success') {
+                fetchManagerAccessRequests();
+                toast.showToast('Request rejected', 'success');
+            } else toast.showToast('Error: ' + d.error, 'error');
         } catch (e) { console.error(e); }
     };
 
@@ -99,11 +217,51 @@ const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blog
         } catch (e) { console.error(e); }
     };
 
+    const fetchManagers = async (currentUser?: AdminUser) => {
+        const authUser = currentUser || user;
+        if (!authUser) return;
+        try {
+            const r = await fetch(`${API_BASE_URL}/api/managers`, {
+                headers: {
+                    'Authorization': authUser.role,
+                    'X-User-Email': authUser.email
+                }
+            });
+            const d = await r.json();
+            if (d.data) setManagers(d.data);
+        } catch (e) { console.error(e); }
+    };
+
+    const fetchManagerPermissions = async (currentUser?: AdminUser) => {
+        const authUser = currentUser || user;
+        if (!authUser || (authUser.role || '').toUpperCase() !== 'MAIN_ADMIN') return;
+        try {
+            const r = await fetch(`${API_BASE_URL}/api/managers/permissions/all`, {
+                headers: { 'Authorization': authUser.role, 'X-User-Email': authUser.email }
+            });
+            const d = await r.json();
+            const edits: Record<number, Record<number, boolean>> = {};
+            const granted: Record<number, Record<number, string>> = {};
+            (d.data || []).forEach((p: { admin_user_id: number; manager_id: number; granted_by?: string }) => {
+                if (!edits[p.admin_user_id]) edits[p.admin_user_id] = {};
+                if (!granted[p.admin_user_id]) granted[p.admin_user_id] = {};
+                edits[p.admin_user_id][p.manager_id] = true;
+                if (p.granted_by) granted[p.admin_user_id][p.manager_id] = p.granted_by;
+            });
+            setManagerPermEdits(edits);
+            setManagerPermGrantedBy(granted);
+            setManagerPermDirty({});
+        } catch (e) { console.error(e); }
+    };
+
     useEffect(() => {
-        // Reset local edits when adminUsers changes (fresh fetch)
         const map: Record<number, { can_manage_blogs: boolean; can_manage_experiments: boolean; dirty: boolean; }> = {};
         adminUsers.forEach(a => {
-            map[a.id] = { can_manage_blogs: a.can_manage_blogs, can_manage_experiments: a.can_manage_experiments, dirty: false };
+            map[a.id] = {
+                can_manage_blogs: isTruthy(a.can_manage_blogs) || isTruthy(a.blog_manager),
+                can_manage_experiments: isTruthy(a.can_manage_experiments) || isTruthy(a.experiment_manager),
+                dirty: false
+            };
         });
         setAdminEdits(map);
     }, [adminUsers]);
@@ -203,25 +361,66 @@ const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blog
         setAdminEdits(prev => ({
             ...prev,
             [admin.id]: {
-                can_manage_blogs: permission === 'can_manage_blogs' ? value : (prev[admin.id]?.can_manage_blogs ?? admin.can_manage_blogs),
-                can_manage_experiments: permission === 'can_manage_experiments' ? value : (prev[admin.id]?.can_manage_experiments ?? admin.can_manage_experiments),
+                can_manage_blogs: permission === 'can_manage_blogs' ? value : (prev[admin.id]?.can_manage_blogs ?? (isTruthy(admin.can_manage_blogs) || isTruthy(admin.blog_manager))),
+                can_manage_experiments: permission === 'can_manage_experiments' ? value : (prev[admin.id]?.can_manage_experiments ?? (isTruthy(admin.can_manage_experiments) || isTruthy(admin.experiment_manager))),
                 dirty: true
             }
         }));
     };
 
+    const handleManagerPermissionChange = (adminId: number, managerId: number, value: boolean) => {
+        setManagerPermEdits(prev => ({
+            ...prev,
+            [adminId]: { ...(prev[adminId] || {}), [managerId]: value }
+        }));
+        setManagerPermDirty(prev => ({ ...prev, [adminId]: true }));
+        setAdminEdits(prev => ({ ...prev, [adminId]: { ...(prev[adminId] || { can_manage_blogs: false, can_manage_experiments: false, dirty: false }), dirty: true } }));
+    };
+
     const saveAdminPermissions = async (admin: AdminUser) => {
         const edits = adminEdits[admin.id];
         if (!edits) return;
-        setPermissionSavingId(admin.id);
-        const ok = await updateAdminPermissions(admin.id, edits.can_manage_blogs, edits.can_manage_experiments);
+        let ok = true;
+        if (edits.dirty) {
+            ok = await updateAdminPermissions(admin.id, edits.can_manage_blogs, edits.can_manage_experiments);
+        }
+        if (ok && managerPermDirty[admin.id] && managers.length > 0) {
+            setPermissionSavingId(admin.id);
+            try {
+                const perms: Record<number, boolean> = {};
+                managers.forEach(m => {
+                    perms[m.id] = !!(managerPermEdits[admin.id]?.[m.id]);
+                });
+                const r = await fetch(`${API_BASE_URL}/api/admin-users/${admin.id}/manager-permissions`, {
+                    method: 'PUT',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': user!.role,
+                        'X-User-Email': user!.email
+                    },
+                    body: JSON.stringify({ permissions: perms })
+                });
+                const d = await r.json();
+                if (d.message !== 'success') {
+                    toast.showToast('Error updating manager permissions: ' + d.error, 'error');
+                    ok = false;
+                } else {
+                    await fetchManagerPermissions();
+                }
+            } catch (e) {
+                console.error(e);
+                ok = false;
+            } finally {
+                setPermissionSavingId(null);
+            }
+        }
         if (ok) {
-            // clear dirty flag for this admin
             setAdminEdits(prev => ({ ...prev, [admin.id]: { ...prev[admin.id], dirty: false } }));
+            setManagerPermDirty(prev => ({ ...prev, [admin.id]: false }));
             setAdminMsgs(prev => ({ ...prev, [admin.id]: '✅ Permissions updated' }));
+            toast.showToast(`✅ Permissions saved for ${admin.name || admin.email}`, 'success');
             setTimeout(() => setAdminMsgs(prev => { const c = { ...prev }; delete c[admin.id]; return c; }), 2200);
         }
-        // updateAdminPermissions clears savingId in finally
     };
 
     const fetchMessages = async () => {
@@ -235,14 +434,14 @@ const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blog
         setRefreshing(false);
     };
 
-    const fetchBlogs = async () => {
+    const fetchBlogs = async (currentUser?: AdminUser) => {
         try {
-            const storedUser = user || JSON.parse(localStorage.getItem('admin_user') || 'null');
-            const headers: Record<string, string> = {};
-            if (storedUser) {
-                headers['Authorization'] = storedUser.role;
-                headers['X-User-Email'] = storedUser.email;
-            }
+            const storedUser = currentUser || user || JSON.parse(localStorage.getItem('admin_user') || 'null');
+            if (!storedUser) return;
+            const headers: Record<string, string> = {
+                'Authorization': storedUser.role,
+                'X-User-Email': storedUser.email
+            };
 
             const r = await fetch(`${API_BASE_URL}/api/blogs`, { headers });
             const d = await r.json();
@@ -293,14 +492,14 @@ const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blog
         } catch (e) { console.error(e); }
     };
 
-    const fetchProjects = async () => {
+    const fetchProjects = async (currentUser?: AdminUser) => {
         try {
-            const storedUser = user || JSON.parse(localStorage.getItem('admin_user') || 'null');
-            const headers: Record<string, string> = {};
-            if (storedUser) {
-                headers['Authorization'] = storedUser.role;
-                headers['X-User-Email'] = storedUser.email;
-            }
+            const storedUser = currentUser || user || JSON.parse(localStorage.getItem('admin_user') || 'null');
+            if (!storedUser) return;
+            const headers: Record<string, string> = {
+                'Authorization': storedUser.role,
+                'X-User-Email': storedUser.email
+            };
 
             const r = await fetch(`${API_BASE_URL}/api/projects`, { headers });
             const d = await r.json();
@@ -395,8 +594,8 @@ const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blog
     const handleLogout = () => { localStorage.removeItem('admin_session'); localStorage.removeItem('admin_user'); navigate('/admin-login'); };
 
     const isMainAdmin = (user?.role || '').toUpperCase() === 'MAIN_ADMIN';
-    const canManageBlogs = (isMainAdmin || user?.can_manage_blogs === true || user?.blog_manager === true) && (focusSection === 'all' || focusSection === 'blogs');
-    const canManageProjects = (isMainAdmin || user?.can_manage_experiments === true || user?.experiment_manager === true) && (focusSection === 'all' || focusSection === 'experiments');
+    const canManageBlogs = (isMainAdmin || isTruthy(user?.can_manage_blogs) || isTruthy(user?.blog_manager)) && (focusSection === 'all' || focusSection === 'blogs');
+    const canManageProjects = (isMainAdmin || isTruthy(user?.can_manage_experiments) || isTruthy(user?.experiment_manager)) && (focusSection === 'all' || focusSection === 'experiments');
     const isWebsiteManager = canManageBlogs;
     const isProjectHead = canManageProjects;
     const currentMember = teamMembers.find(m => m.email === user?.email);
@@ -407,6 +606,7 @@ const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blog
     return (
         <div className="min-h-screen bg-background p-4 md:p-8">
             <div className="max-w-7xl mx-auto space-y-8">
+                {user && <AdminManagerNav user={user} />}
 
                 {/* Welcome Banner */}
                 {user && (
@@ -507,6 +707,11 @@ const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blog
                     <Button variant="outline" onClick={handleLogout}><LogOut className="mr-2 h-4 w-4" />Logout</Button>
                 </div>
 
+                {/* Co-Founder: Request Manager Access */}
+                {focusSection === 'all' && user && !isMainAdmin && (
+                    <ManagerAccessRequestCard user={user} />
+                )}
+
                 {isMainAdmin && (
                     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.05 }}>
                         <Card className="border border-teal-500/20 bg-[#0a0f1a]/90 shadow-lg">
@@ -517,7 +722,7 @@ const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blog
                                             <Lock className="w-5 h-5" /> Co-Founder Permissions
                                         </CardTitle>
                                         <CardDescription className="text-slate-400 mt-1.5">
-                                            Grant or revoke Blog Manager and Experiment Manager access for co-founders.
+                                            Grant or revoke Blog Manager, Experiment Manager, and Custom Manager access for co-founders.
                                         </CardDescription>
                                     </div>
                                     <div className="flex items-center gap-3 shrink-0">
@@ -549,9 +754,9 @@ const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blog
                                         {adminUsers
                                             .filter(a => (a.role || '').toUpperCase() !== 'MAIN_ADMIN')
                                             .map(admin => {
-                                            const blogVal = adminEdits[admin.id]?.can_manage_blogs ?? (admin.can_manage_blogs || admin.blog_manager || false);
-                                            const expVal = adminEdits[admin.id]?.can_manage_experiments ?? (admin.can_manage_experiments || admin.experiment_manager || false);
-                                            const isDirty = adminEdits[admin.id]?.dirty;
+                                            const blogVal = adminEdits[admin.id]?.can_manage_blogs ?? (isTruthy(admin.can_manage_blogs) || isTruthy(admin.blog_manager));
+                                            const expVal = adminEdits[admin.id]?.can_manage_experiments ?? (isTruthy(admin.can_manage_experiments) || isTruthy(admin.experiment_manager));
+                                            const isDirty = adminEdits[admin.id]?.dirty || managerPermDirty[admin.id];
                                             const roleLabel = (admin.role || 'member').toLowerCase().replace('co_founder', 'member').replace(/_/g, ' ');
                                             const isSaving = permissionSavingId === admin.id;
 
@@ -566,28 +771,60 @@ const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blog
                                                     </div>
 
                                                     <div className="flex flex-wrap items-center gap-x-8 gap-y-3 lg:flex-1 lg:justify-center">
-                                                        <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                                                            <input
-                                                                type="checkbox"
-                                                                checked={blogVal}
-                                                                onChange={e => handlePermissionChange(admin, 'can_manage_blogs', e.target.checked)}
-                                                                disabled={isSaving}
-                                                                className="w-4 h-4 rounded border-slate-500 bg-slate-900 text-teal-500 focus:ring-teal-500/40 focus:ring-offset-0 cursor-pointer accent-teal-500"
-                                                                aria-label={`Blog Manager permission for ${admin.email}`}
-                                                            />
-                                                            <span className="text-sm text-white">Blog Manager</span>
-                                                        </label>
-                                                        <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                                                            <input
-                                                                type="checkbox"
-                                                                checked={expVal}
-                                                                onChange={e => handlePermissionChange(admin, 'can_manage_experiments', e.target.checked)}
-                                                                disabled={isSaving}
-                                                                className="w-4 h-4 rounded border-slate-500 bg-slate-900 text-teal-500 focus:ring-teal-500/40 focus:ring-offset-0 cursor-pointer accent-teal-500"
-                                                                aria-label={`Experiment Manager permission for ${admin.email}`}
-                                                            />
-                                                            <span className="text-sm text-white">Experiment Manager</span>
-                                                        </label>
+                                                        <div className="flex flex-col gap-1">
+                                                            <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                                                                <input
+                                                                    type="checkbox"
+                                                                    checked={blogVal}
+                                                                    onChange={e => handlePermissionChange(admin, 'can_manage_blogs', e.target.checked)}
+                                                                    disabled={isSaving}
+                                                                    className="w-4 h-4 rounded border-slate-500 bg-slate-900 text-teal-500 focus:ring-teal-500/40 focus:ring-offset-0 cursor-pointer accent-teal-500"
+                                                                    aria-label={`Blog Manager permission for ${admin.email}`}
+                                                                />
+                                                                <span className="text-sm text-white">Blog Manager</span>
+                                                            </label>
+                                                            {blogVal && admin.blog_granted_by && (
+                                                                <span className="text-[10px] text-teal-400/80 ml-6">Granted by {admin.blog_granted_by}</span>
+                                                            )}
+                                                        </div>
+                                                        <div className="flex flex-col gap-1">
+                                                            <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                                                                <input
+                                                                    type="checkbox"
+                                                                    checked={expVal}
+                                                                    onChange={e => handlePermissionChange(admin, 'can_manage_experiments', e.target.checked)}
+                                                                    disabled={isSaving}
+                                                                    className="w-4 h-4 rounded border-slate-500 bg-slate-900 text-teal-500 focus:ring-teal-500/40 focus:ring-offset-0 cursor-pointer accent-teal-500"
+                                                                    aria-label={`Experiment Manager permission for ${admin.email}`}
+                                                                />
+                                                                <span className="text-sm text-white">Experiment Manager</span>
+                                                            </label>
+                                                            {expVal && admin.experiment_granted_by && (
+                                                                <span className="text-[10px] text-teal-400/80 ml-6">Granted by {admin.experiment_granted_by}</span>
+                                                            )}
+                                                        </div>
+                                                        {managers.map(mgr => {
+                                                            const mgrVal = managerPermEdits[admin.id]?.[mgr.id] ?? false;
+                                                            const grantedBy = managerPermGrantedBy[admin.id]?.[mgr.id];
+                                                            return (
+                                                                <div key={mgr.id} className="flex flex-col gap-1">
+                                                                    <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                                                                        <input
+                                                                            type="checkbox"
+                                                                            checked={mgrVal}
+                                                                            onChange={e => handleManagerPermissionChange(admin.id, mgr.id, e.target.checked)}
+                                                                            disabled={isSaving}
+                                                                            className="w-4 h-4 rounded border-slate-500 bg-slate-900 text-teal-500 focus:ring-teal-500/40 focus:ring-offset-0 cursor-pointer accent-teal-500"
+                                                                            aria-label={`${mgr.name} permission for ${admin.email}`}
+                                                                        />
+                                                                        <span className="text-sm text-white">{mgr.name}</span>
+                                                                    </label>
+                                                                    {mgrVal && grantedBy && (
+                                                                        <span className="text-[10px] text-teal-400/80 ml-6">Granted by {grantedBy}</span>
+                                                                    )}
+                                                                </div>
+                                                            );
+                                                        })}
                                                     </div>
 
                                                     <div className="flex items-center gap-3 lg:justify-end shrink-0">
@@ -674,69 +911,46 @@ const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blog
                     </motion.div>
                 )}
 
-                {/* Pending Registrations (Main Admin Only) */}
-                {isMainAdmin && (
-                    <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
-                        <Card className="border-orange-500/30 bg-orange-950/10">
+                {/* Custom Managers — header first, then each manager below Co-Founder Permissions */}
+                {isMainAdmin && focusSection === 'all' && (
+                    <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.08 }}>
+                        <Card className="border border-indigo-500/30 bg-indigo-950/10">
                             <CardHeader>
-                                <div className="flex items-center justify-between">
+                                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                                     <div>
-                                        <CardTitle className="flex items-center gap-2 text-orange-400">
-                                            <Shield className="w-5 h-5" />
-                                            Pending Access Requests
-                                            <span className="text-xs bg-orange-500/20 text-orange-300 px-2 py-0.5 rounded-full border border-orange-500/30 font-normal">{pendingUsers.length}</span>
+                                        <CardTitle className="flex items-center gap-2 text-indigo-400">
+                                            <Layers className="w-5 h-5" /> Custom Managers
                                         </CardTitle>
-                                        <CardDescription>Review and approve new admin accounts. Assign Member, Experiment Manager, Website Manager, or Main Admin access.</CardDescription>
+                                        <CardDescription>
+                                            Create independent manager modules (Financial Manager, Marketing Manager, HR Manager, etc.).
+                                            Each manager has its own page, items, and permissions.
+                                        </CardDescription>
                                     </div>
-                                    <Button variant="ghost" size="sm" onClick={() => fetchPendingUsers()} className="text-orange-400 hover:text-orange-300 hover:bg-orange-500/10">
-                                        <RefreshCw className="w-4 h-4 mr-2" />Refresh
+                                    <Button onClick={() => navigate('/admin/create-manager')} className="bg-indigo-600 hover:bg-indigo-500 text-white shrink-0">
+                                        <Plus className="w-4 h-4 mr-2" /> Add New Manager
                                     </Button>
                                 </div>
                             </CardHeader>
-                            <CardContent>
-                                {pendingUsers.length === 0 ? (
-                                    <div className="text-center py-6 text-muted-foreground/60 italic text-sm">
-                                        No pending access requests at the moment.
-                                    </div>
-                                ) : (
-                                    <div className="space-y-3">
-                                        {pendingUsers.map(p => (
-                                            <div key={p.id} className="flex items-center justify-between p-4 rounded-xl border border-orange-500/20 bg-card/50">
-                                                <div>
-                                                    <p className="font-semibold">{p.name}</p>
-                                                    <p className="text-xs text-muted-foreground">{p.email} • Requested {new Date(p.requested_at).toLocaleDateString()}</p>
-                                                </div>
-                                                <div className="flex gap-2">
-                                                    <Button size="sm" variant="outline" onClick={() => rejectUser(p.id)} className="border-red-500/50 text-red-400 hover:bg-red-500/10 hover:text-red-300 h-8">
-                                                        <X className="w-4 h-4 mr-1" />Reject
-                                                    </Button>
-                                                    <div className="flex items-center gap-1">
-                                                        <select 
-                                                            className="bg-background border border-orange-500/30 rounded px-2 py-1 text-xs focus:outline-none"
-                                                            id={`role-${p.id}`}
-                                                            defaultValue="member"
-                                                        >
-                                                            <option value="member">Member</option>
-                                                            <option value="project_head">Experiment Manager</option>
-                                                            <option value="website_manager">Blog Manager</option>
-                                                            <option value="main_admin">Main Admin</option>
-                                                        </select>
-                                                        <Button size="sm" onClick={() => {
-                                                            const role = (document.getElementById(`role-${p.id}`) as HTMLSelectElement).value;
-                                                            approveUser(p.id, role);
-                                                        }} className="bg-orange-600 hover:bg-orange-500 text-white h-8">
-                                                            Approve
-                                                        </Button>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-                                )}
-                            </CardContent>
+                            {managers.length === 0 && (
+                                <CardContent>
+                                    <p className="text-center py-6 text-muted-foreground italic text-sm">No managers created yet. Use Add New Manager to start.</p>
+                                </CardContent>
+                            )}
                         </Card>
                     </motion.div>
                 )}
+
+                {focusSection === 'all' && user && managers.map(manager => (
+                    <CustomManagerSection
+                        key={manager.id}
+                        manager={manager}
+                        user={user}
+                        onDeleted={() => {
+                            fetchManagers(user);
+                            if ((user.role || '').toUpperCase() === 'MAIN_ADMIN') fetchManagerPermissions(user);
+                        }}
+                    />
+                ))}
 
                 {/* Blog Management */}
                 {canManageBlogs && (
@@ -943,6 +1157,9 @@ const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blog
                                                     </div>
                                                     <p className="font-semibold text-sm truncate">{p.name}</p>
                                                     <p className="text-xs text-muted-foreground truncate">{p.technicalName}</p>
+                                                    {p.created_by && (
+                                                        <p className="text-[10px] text-purple-400/80 mt-1 truncate">Created by {p.created_by}</p>
+                                                    )}
                                                 </div>
                                                 <div className="flex gap-1 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
                                                     <button onClick={() => openEditProject(p)} className="p-2 rounded-lg hover:bg-purple-500/20 text-purple-400 transition-colors"><Pencil className="w-4 h-4" /></button>
@@ -950,6 +1167,117 @@ const AdminDashboard = ({ focusSection = 'all' }: { focusSection?: 'all' | 'blog
                                                 </div>
                                             </div>
                                         ))}
+                                    </div>
+                                )}
+                            </CardContent>
+                        </Card>
+                    </motion.div>
+                )}
+
+                {/* Pending Access Requests (Main Admin Only) */}
+                {isMainAdmin && (
+                    <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
+                        <Card className="border-orange-500/30 bg-orange-950/10">
+                            <CardHeader>
+                                <div className="flex items-center justify-between">
+                                    <div>
+                                        <CardTitle className="flex items-center gap-2 text-orange-400">
+                                            <Shield className="w-5 h-5" />
+                                            Pending Access Requests
+                                            <span className="text-xs bg-orange-500/20 text-orange-300 px-2 py-0.5 rounded-full border border-orange-500/30 font-normal">
+                                                {pendingUsers.length + managerAccessRequests.length}
+                                            </span>
+                                        </CardTitle>
+                                        <CardDescription>
+                                            Review co-founder manager access requests and new admin registration requests.
+                                        </CardDescription>
+                                    </div>
+                                    <Button variant="ghost" size="sm" onClick={() => { fetchPendingUsers(); fetchManagerAccessRequests(); }} className="text-orange-400 hover:text-orange-300 hover:bg-orange-500/10">
+                                        <RefreshCw className="w-4 h-4 mr-2" />Refresh
+                                    </Button>
+                                </div>
+                            </CardHeader>
+                            <CardContent className="space-y-6">
+                                <div>
+                                    <h4 className="text-sm font-semibold text-orange-300 mb-3">Manager Access Requests</h4>
+                                    {managerAccessRequests.length === 0 ? (
+                                        <p className="text-center py-4 text-muted-foreground/60 italic text-sm border border-orange-500/10 rounded-lg">
+                                            No pending manager access requests.
+                                        </p>
+                                    ) : (
+                                        <div className="space-y-3">
+                                            {managerAccessRequests.map(req => (
+                                                <div key={req.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl border border-orange-500/20 bg-card/50">
+                                                    <div>
+                                                        <p className="font-semibold">{req.requester_name}</p>
+                                                        <p className="text-xs text-muted-foreground">
+                                                            {req.requester_email} • Requesting <strong className="text-orange-300">{accessRequestLabel(req)}</strong>
+                                                        </p>
+                                                        <p className="text-xs text-muted-foreground mt-0.5">
+                                                            {new Date(req.requested_at).toLocaleDateString()}
+                                                            {req.message ? ` • "${req.message}"` : ''}
+                                                        </p>
+                                                    </div>
+                                                    <div className="flex gap-2 shrink-0">
+                                                        <Button size="sm" variant="outline" onClick={() => rejectManagerAccess(req.id)} className="border-red-500/50 text-red-400 hover:bg-red-500/10 hover:text-red-300 h-8">
+                                                            <X className="w-4 h-4 mr-1" />Reject
+                                                        </Button>
+                                                        <Button size="sm" onClick={() => approveManagerAccess(req.id)} className="bg-orange-600 hover:bg-orange-500 text-white h-8">
+                                                            <Check className="w-4 h-4 mr-1" />Approve
+                                                        </Button>
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+
+                                <div>
+                                    <h4 className="text-sm font-semibold text-orange-300 mb-3">New Admin Registrations</h4>
+                                    {pendingUsers.length === 0 ? (
+                                        <p className="text-center py-4 text-muted-foreground/60 italic text-sm border border-orange-500/10 rounded-lg">
+                                            No pending registration requests.
+                                        </p>
+                                    ) : (
+                                        <div className="space-y-3">
+                                            {pendingUsers.map(p => (
+                                                <div key={p.id} className="flex items-center justify-between p-4 rounded-xl border border-orange-500/20 bg-card/50">
+                                                    <div>
+                                                        <p className="font-semibold">{p.name}</p>
+                                                        <p className="text-xs text-muted-foreground">{p.email} • Requested {new Date(p.requested_at).toLocaleDateString()}</p>
+                                                    </div>
+                                                    <div className="flex gap-2">
+                                                        <Button size="sm" variant="outline" onClick={() => rejectUser(p.id)} className="border-red-500/50 text-red-400 hover:bg-red-500/10 hover:text-red-300 h-8">
+                                                            <X className="w-4 h-4 mr-1" />Reject
+                                                        </Button>
+                                                        <div className="flex items-center gap-1">
+                                                            <select 
+                                                                className="bg-background border border-orange-500/30 rounded px-2 py-1 text-xs focus:outline-none"
+                                                                id={`role-${p.id}`}
+                                                                defaultValue="member"
+                                                            >
+                                                                <option value="member">Member</option>
+                                                                <option value="project_head">Experiment Manager</option>
+                                                                <option value="website_manager">Blog Manager</option>
+                                                                <option value="main_admin">Main Admin</option>
+                                                            </select>
+                                                            <Button size="sm" onClick={() => {
+                                                                const role = (document.getElementById(`role-${p.id}`) as HTMLSelectElement).value;
+                                                                approveUser(p.id, role);
+                                                            }} className="bg-orange-600 hover:bg-orange-500 text-white h-8">
+                                                                Approve
+                                                            </Button>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+
+                                {pendingUsers.length === 0 && managerAccessRequests.length === 0 && (
+                                    <div className="text-center py-2 text-muted-foreground/60 italic text-sm">
+                                        No pending access requests at the moment.
                                     </div>
                                 )}
                             </CardContent>

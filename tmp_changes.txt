@@ -1,0 +1,1 @@
+will add debug route to index.cjs to list routes and restart server

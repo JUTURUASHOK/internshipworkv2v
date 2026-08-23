@@ -39,10 +39,79 @@ CREATE TABLE IF NOT EXISTS pending_registrations (
 -- Seed Default Admin Users
 INSERT INTO admin_users (email, password, name, role) 
 VALUES
-    ('arunsekar.v2v@gmail.com', 'V2V@Admin2026!', 'Arun Sekar', 'main_admin'),
-    ('sivagurunathan.v2v@gmail.com', 'V2V@Admin2026!', 'Sivagurunathan', 'member'),
-    ('jbavanieswaran.v2v@gmail.com', 'V2V@Admin2026!', 'Bavanieswaran J', 'main_admin'),
-    ('sivaramireddy.v2v@gmail.com', 'V2V@Admin2026!', 'Siva Rami Reddy', 'member'),
-    ('mareeswaran.v2v@gmail.com', 'V2V@Admin2026!', 'Mareeswaran V', 'member'),
-    ('phravin.v2v@gmail.com', 'V2V@Admin2026!', 'Phravin S', 'member')
+    ('arunsekar.v2v@gmail.com', 'V2V@Admin2026!', 'Arun Sekar', 'MAIN_ADMIN'),
+    ('sivagurunathan.v2v@gmail.com', 'V2V@Admin2026!', 'Sivagurunathan', 'CO_FOUNDER'),
+    ('jbavanieswaran.v2v@gmail.com', 'V2V@Admin2026!', 'Bavanieswaran J', 'CO_FOUNDER'),
+    ('sivaramireddy.v2v@gmail.com', 'V2V@Admin2026!', 'Siva Rami Reddy', 'CO_FOUNDER'),
+    ('mareeswaran.v2v@gmail.com', 'V2V@Admin2026!', 'Mareeswaran V', 'CO_FOUNDER'),
+    ('phravin.v2v@gmail.com', 'V2V@Admin2026!', 'Phravin S', 'CO_FOUNDER')
 ON CONFLICT (email) DO NOTHING;
+
+-- Dynamic Feature Managers (Task 4)
+CREATE TABLE IF NOT EXISTS dynamic_features (
+    id SERIAL PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    slug TEXT NOT NULL UNIQUE,
+    description TEXT DEFAULT '',
+    category TEXT DEFAULT '',
+    project_name TEXT DEFAULT '',
+    icon TEXT DEFAULT 'layers',
+    image TEXT DEFAULT '',
+    status TEXT DEFAULT 'active',
+    created_by TEXT DEFAULT '',
+    created_by_email TEXT DEFAULT '',
+    is_active BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS dynamic_feature_fields (
+    id SERIAL PRIMARY KEY,
+    feature_id INTEGER NOT NULL REFERENCES dynamic_features(id),
+    name TEXT NOT NULL,
+    field_type TEXT NOT NULL DEFAULT 'text',
+    required BOOLEAN DEFAULT FALSE,
+    options TEXT DEFAULT '',
+    display_order INTEGER DEFAULT 0,
+    is_active BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS dynamic_feature_records (
+    id SERIAL PRIMARY KEY,
+    feature_id INTEGER NOT NULL REFERENCES dynamic_features(id),
+    created_by TEXT DEFAULT '',
+    created_by_email TEXT DEFAULT '',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS dynamic_feature_record_values (
+    id SERIAL PRIMARY KEY,
+    record_id INTEGER NOT NULL REFERENCES dynamic_feature_records(id),
+    field_id INTEGER NOT NULL REFERENCES dynamic_feature_fields(id),
+    value TEXT DEFAULT '',
+    UNIQUE(record_id, field_id)
+);
+
+CREATE TABLE IF NOT EXISTS dynamic_feature_permissions (
+    id SERIAL PRIMARY KEY,
+    feature_id INTEGER NOT NULL REFERENCES dynamic_features(id),
+    admin_user_id INTEGER NOT NULL REFERENCES admin_users(id),
+    granted_by TEXT DEFAULT '',
+    granted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(feature_id, admin_user_id)
+);
+
+CREATE TABLE IF NOT EXISTS manager_access_requests (
+    id SERIAL PRIMARY KEY,
+    admin_user_id INTEGER NOT NULL REFERENCES admin_users(id),
+    request_type TEXT NOT NULL,
+    manager_id INTEGER REFERENCES dynamic_features(id),
+    message TEXT DEFAULT '',
+    status TEXT DEFAULT 'pending',
+    requested_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    reviewed_by TEXT DEFAULT '',
+    reviewed_at TIMESTAMP,
+    rejection_reason TEXT DEFAULT ''
+);

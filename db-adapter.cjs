@@ -93,23 +93,105 @@ await pool.query(`
                     requested_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             `);
-            // Add role and name columns to admin_users if they don't exist
-            await pool.query(`ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS role TEXT DEFAULT 'member'`);
+            await pool.query(`
+                CREATE TABLE IF NOT EXISTS dynamic_features (
+                    id SERIAL PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    slug TEXT NOT NULL UNIQUE,
+                    description TEXT DEFAULT '',
+                    created_by TEXT DEFAULT '',
+                    created_by_email TEXT DEFAULT '',
+                    is_active BOOLEAN DEFAULT TRUE,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            `);
+            await pool.query(`
+                CREATE TABLE IF NOT EXISTS dynamic_feature_fields (
+                    id SERIAL PRIMARY KEY,
+                    feature_id INTEGER NOT NULL REFERENCES dynamic_features(id),
+                    name TEXT NOT NULL,
+                    field_type TEXT NOT NULL DEFAULT 'text',
+                    required BOOLEAN DEFAULT FALSE,
+                    options TEXT DEFAULT '',
+                    display_order INTEGER DEFAULT 0,
+                    is_active BOOLEAN DEFAULT TRUE,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            `);
+            await pool.query(`
+                CREATE TABLE IF NOT EXISTS dynamic_feature_records (
+                    id SERIAL PRIMARY KEY,
+                    feature_id INTEGER NOT NULL REFERENCES dynamic_features(id),
+                    created_by TEXT DEFAULT '',
+                    created_by_email TEXT DEFAULT '',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            `);
+            await pool.query(`
+                CREATE TABLE IF NOT EXISTS dynamic_feature_record_values (
+                    id SERIAL PRIMARY KEY,
+                    record_id INTEGER NOT NULL REFERENCES dynamic_feature_records(id),
+                    field_id INTEGER NOT NULL REFERENCES dynamic_feature_fields(id),
+                    value TEXT DEFAULT '',
+                    UNIQUE(record_id, field_id)
+                )
+            `);
+            await pool.query(`
+                CREATE TABLE IF NOT EXISTS dynamic_feature_permissions (
+                    id SERIAL PRIMARY KEY,
+                    feature_id INTEGER NOT NULL REFERENCES dynamic_features(id),
+                    admin_user_id INTEGER NOT NULL REFERENCES admin_users(id),
+                    granted_by TEXT DEFAULT '',
+                    granted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(feature_id, admin_user_id)
+                )
+            `);
+            await pool.query(`
+                CREATE TABLE IF NOT EXISTS manager_access_requests (
+                    id SERIAL PRIMARY KEY,
+                    admin_user_id INTEGER NOT NULL REFERENCES admin_users(id),
+                    request_type TEXT NOT NULL,
+                    manager_id INTEGER REFERENCES dynamic_features(id),
+                    message TEXT DEFAULT '',
+                    status TEXT DEFAULT 'pending',
+                    requested_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    reviewed_by TEXT DEFAULT '',
+                    reviewed_at TIMESTAMP,
+                    rejection_reason TEXT DEFAULT ''
+                )
+            `);
+            // Add role, permissions, name and image columns to admin_users if they don't exist
+            await pool.query(`ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS role TEXT DEFAULT 'CO_FOUNDER'`);
+            await pool.query(`ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS can_manage_blogs BOOLEAN DEFAULT FALSE`);
+            await pool.query(`ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS can_manage_experiments BOOLEAN DEFAULT FALSE`);
             await pool.query(`ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS name TEXT DEFAULT ''`);
             await pool.query(`ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS image TEXT DEFAULT ''`);
-            // Update existing core members with names and roles
+            await pool.query(`ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS blog_granted_by TEXT DEFAULT ''`);
+            await pool.query(`ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS experiment_granted_by TEXT DEFAULT ''`);
+            await pool.query(`ALTER TABLE dynamic_features ADD COLUMN IF NOT EXISTS category TEXT DEFAULT ''`);
+            await pool.query(`ALTER TABLE dynamic_features ADD COLUMN IF NOT EXISTS project_name TEXT DEFAULT ''`);
+            await pool.query(`ALTER TABLE dynamic_features ADD COLUMN IF NOT EXISTS icon TEXT DEFAULT 'layers'`);
+            await pool.query(`ALTER TABLE dynamic_features ADD COLUMN IF NOT EXISTS image TEXT DEFAULT ''`);
+            await pool.query(`ALTER TABLE dynamic_features ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'active'`);
+            await pool.query(`ALTER TABLE projects ADD COLUMN IF NOT EXISTS created_by TEXT DEFAULT ''`);
+            await pool.query(`ALTER TABLE projects ADD COLUMN IF NOT EXISTS created_by_email TEXT DEFAULT ''`);
             const coreUpdates = [
-                { email: 'arunsekar.v2v@gmail.com', name: 'Arun Sekar', role: 'main_admin' },
-                { email: 'jbavanieswaran.v2v@gmail.com', name: 'Bavanieswaran J', role: 'main_admin' },
-                { email: 'sivagurunathan.v2v@gmail.com', name: 'Sivagurunathan', role: 'member' },
-                { email: 'sivaramireddy.v2v@gmail.com', name: 'Siva Rami Reddy', role: 'member' },
-                { email: 'mareeswaran.v2v@gmail.com', name: 'Mareeswaran V', role: 'member' },
-                { email: 'phravin.v2v@gmail.com', name: 'Phravin S', role: 'member' }
+                { email: 'arunsekar.v2v@gmail.com', name: 'Arun Sekar', role: 'MAIN_ADMIN', blogs: true, experiments: true },
+                { email: 'jbavanieswaran.v2v@gmail.com', name: 'Bavanieswaran J', role: 'CO_FOUNDER', blogs: false, experiments: false },
+                { email: 'sivagurunathan.v2v@gmail.com', name: 'Sivagurunathan', role: 'CO_FOUNDER', blogs: false, experiments: false },
+                { email: 'sivaramireddy.v2v@gmail.com', name: 'Siva Rami Reddy', role: 'CO_FOUNDER', blogs: false, experiments: false },
+                { email: 'mareeswaran.v2v@gmail.com', name: 'Mareeswaran V', role: 'CO_FOUNDER', blogs: false, experiments: false },
+                { email: 'phravin.v2v@gmail.com', name: 'Phravin S', role: 'CO_FOUNDER', blogs: false, experiments: false }
             ];
             for (const u of coreUpdates) {
                 const img = ['arunsekar.v2v@gmail.com', 'sivagurunathan.v2v@gmail.com', 'jbavanieswaran.v2v@gmail.com', 'sivaramireddy.v2v@gmail.com', 'mareeswaran.v2v@gmail.com', 'phravin.v2v@gmail.com']
                     .includes(u.email) ? `/team/${u.email.split('.')[0]}.jpg` : '';
-                await pool.query('UPDATE admin_users SET name = $1, role = $2, image = $3 WHERE email = $4', [u.name, u.role, img, u.email]);
+                await pool.query(
+                    'UPDATE admin_users SET name = $1, role = $2, image = $3, can_manage_blogs = $4, can_manage_experiments = $5 WHERE email = $6',
+                    [u.name, u.role, img, u.blogs, u.experiments, u.email]
+                );
             }
             console.log('PostgreSQL Database initialized successfully');
         } catch (error) {
@@ -150,8 +232,9 @@ console.log('Using SQLite fallback for local development (PostgreSQL not configu
                         }
                     });
                 } else {
-                    // INSERT, UPDATE, DELETE
-                    sqliteDb.run(sql, params, function (err) {
+                    // INSERT, UPDATE, DELETE — normalize booleans for SQLite
+                    const sqliteParams = (params || []).map(p => typeof p === 'boolean' ? (p ? 1 : 0) : p);
+                    sqliteDb.run(sql, sqliteParams, function (err) {
                         if (err) {
                             console.error('SQLite RUN Error:', err, 'SQL:', sql, 'Params:', params);
                             reject(err);
